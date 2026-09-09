@@ -785,7 +785,9 @@ class DocumentService:
             # SuDokument nie ma atrybutu z tekstem przyczyny korekty — Sfera przyjmuje
             # wyłącznie SuPozycjaKorekty.PrzyczynaKorektyId wskazujący wpis słownika
             # sl_PrzyczynaKorekty. Wolny tekst z formularza zostaje w uwagach.
-            reason_id = self._resolve_correction_reason_id(invoice_data.correction_reason)
+            reason_id = invoice_data.correction_reason_id or self._resolve_correction_reason_id(
+                invoice_data.correction_reason
+            )
 
             # Jedna pozycja żądania może odpowiadać wielu pozycjom dokumentu: komplet
             # rozłożony na składniki oraz rozbicie fiskalne ceny na dwie linie różniące

@@ -21,7 +21,7 @@ from app.repositories.payment_form_repository import PaymentFormRepository
 from app.sfera.sfera_worker import sfera_worker
 import app.config as app_config
 from app.schemas import (
-    AllMappingsRead, BulkStockRequest, BulkStockResponse,
+    AllMappingsRead, BulkLookupRequest, BulkLookupResponse, BulkStockRequest, BulkStockResponse, CorrectionReasonRead,
     PaymentFormRead, ProductSearchResponse, SalesInvoiceCreateRequest, SalesInvoiceCreateResponse,
     InvoiceCreateRequest, InvoiceCreateResponse,
     InvoiceCheckRequest, InvoiceCheckResponse,
@@ -284,6 +284,30 @@ async def get_bulk_stock(request: BulkStockRequest):
         agent_stats.record_bulk_stock(request.symbols if request else [], success=False)
         raise HTTPException(status_code=500, detail=f"Wewnętrzny błąd agenta: {e}")
 
+@app.post(
+    "/products/lookup/bulk",
+    response_model=BulkLookupResponse,
+    tags=["Products"],
+    dependencies=[Depends(get_api_key)],
+    summary="Masowe rozwiązanie symboli na pozycje kartoteki",
+)
+async def get_bulk_lookup(request: BulkLookupRequest):
+    """
+    Zwraca id, symbol, nazwę i stan dostępny dla podanych symboli — jednym zapytaniem SQL.
+
+    Zastępuje pętlę `GET /products?q=SYMBOL` po jednym symbolu: tamte szły szeregowo przez
+    jednowątkowy worker Sfery, więc lista kilkunastu mapowań potrafiła mielić kilkadziesiąt sekund.
+    """
+    try:
+        def task_to_run():
+            repo = ProductRepository(sfera_worker._sfera)
+            return repo.get_bulk_lookup(request.symbols)
+
+        products = await sfera_worker.submit_task(task_to_run)
+        return BulkLookupResponse(products=products)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Wewnętrzny błąd agenta: {e}")
+
 @app.get("/payment-forms", response_model=List[PaymentFormRead], tags=["Configuration"], dependencies=[Depends(get_api_key)])
 async def get_payment_forms():
     try:
@@ -293,6 +317,24 @@ async def get_payment_forms():
 
         forms = await sfera_worker.submit_task(task_to_run)
         return forms
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Wewnętrzny błąd agenta: {e}")
+
+@app.get("/correction-reasons", response_model=List[CorrectionReasonRead], tags=["Configuration"], dependencies=[Depends(get_api_key)])
+async def get_correction_reasons():
+    """
+    Slownik "Przyczyny korekty" z Subiekta.
+
+    Sfera przyjmuje na pozycji korekty wylacznie identyfikator wpisu tego slownika,
+    wiec bez tej listy platforma moglaby tylko zgadywac przyczyne po tekscie —
+    a nietrafiona zostawala jedynie w uwagach dokumentu.
+    """
+    try:
+        def task_to_run():
+            repo = DocumentRepository(sfera_worker._sfera)
+            return repo.get_correction_reasons()
+
+        return await sfera_worker.submit_task(task_to_run)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Wewnętrzny błąd agenta: {e}")
 

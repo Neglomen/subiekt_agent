@@ -131,6 +131,7 @@ class SalesInvoiceCorrectRequest(BaseModel):
     original_order_number: Optional[str] = Field(None, description="Numer oryginalnego zamówienia klienta (do wyszukania FS).")
     
     correction_type: Optional[str] = Field(None, description="Wariant korekty: FULL, PARTIAL_QUANTITY, PARTIAL_VALUE. Dla FULL agent zeruje wszystkie pozycje faktury bez dopasowywania symboli.")
+    correction_reason_id: Optional[int] = Field(None, description="Identyfikator przyczyny ze slownika Subiekta (sl_PrzyczynaKorekty.pkr_Id). Ma pierwszenstwo przed dopasowaniem tekstu z `correction_reason`.")
     correction_reason: str = Field(..., description="Przyczyna korekty.")
     correction_description: Optional[str] = Field(None, description="Dodatkowy opis korekty (gotowy tekst, tagi rozwija strona wywołująca). Trafia do uwag dokumentu.")
     issue_date: date = Field(..., description="Data wystawienia korekty.")
@@ -149,10 +150,19 @@ class SalesInvoiceCorrectResponse(BaseModel):
     action_taken: str = Field(..., description="Opis wykonanej akcji: 'created' lub 'existed'.")
     message: str
 
+class CorrectionReasonRead(BaseModel):
+    """Pozycja slownika "Przyczyny korekty" (sl_PrzyczynaKorekty)."""
+    id: int
+    name: str
+
 class ProductRead(BaseModel):
     id: int
     symbol: str
     name: Optional[str] = None
+    stock: Optional[float] = Field(
+        None,
+        description="Stan dostępny (stan minus rezerwacje) w magazynie głównym. Dla kompletów — ile da się złożyć ze składników.",
+    )
 
 class ProductSearchResponse(BaseModel):
     products: List[ProductRead]
@@ -175,6 +185,27 @@ class AllMappingsRead(BaseModel):
 
 
 # --- SCHEMATY DLA MASOWEJ WERYFIKACJI STANÓW MAGAZYNOWYCH ---
+
+class BulkLookupRequest(BaseModel):
+    """Model żądania do masowego rozwiązania symboli na pozycje kartoteki."""
+    symbols: List[str] = Field(
+        ...,
+        min_length=1,
+        description="Lista symboli towarów do rozwiązania."
+    )
+
+
+class BulkLookupResponse(BaseModel):
+    """Model odpowiedzi z pozycjami kartoteki dla znalezionych symboli."""
+    products: List[ProductRead] = Field(
+        ...,
+        description=(
+            "Pozycje kartoteki wraz ze stanem dostępnym. Zwracane są wyłącznie symbole "
+            "istniejące w Subiekcie — brak symbolu w odpowiedzi znaczy 'nie ma takiego towaru', "
+            "w odróżnieniu od stanu 0."
+        )
+    )
+
 
 class BulkStockRequest(BaseModel):
     """Model żądania do masowego sprawdzenia stanów magazynowych."""

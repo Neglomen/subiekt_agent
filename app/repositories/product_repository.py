@@ -14,6 +14,39 @@ def normalize_symbol(s: str) -> str:
     if not s: return ""
     return re.sub(r'[^A-Z0-9]', '', s.upper())
 
+
+def available_stock_sql(product_alias: str, mag_id: int = 1) -> str:
+    """
+    Zwraca wyrażenie SQL liczące stan dostępny dla wiersza kartoteki `product_alias`.
+
+    Towar zwykły: stan minus rezerwacje z `tw_Stan`. Komplet (`tw_Rodzaj = 8`): ile
+    kompletów da się złożyć ze stanów składników — ta sama reguła, co w `get_bulk_stock`,
+    tylko wyrażona korelowanym podzapytaniem zamiast CTE, żeby dało się ją wkleić
+    do dowolnego SELECT-a. `NULLIF` chroni przed dzieleniem przez zero, gdy komplet ma
+    składnik z ilością 0.
+    """
+    return f"""
+        CASE WHEN {product_alias}.tw_Rodzaj = 8 THEN
+            ISNULL((
+                SELECT MIN(FLOOR(
+                    ISNULL((
+                        SELECT SUM(s.st_Stan - s.st_StanRez)
+                        FROM tw_Stan s
+                        WHERE s.st_TowId = k.kpl_IdSkladnik AND s.st_MagId = {int(mag_id)}
+                    ), 0) / NULLIF(k.kpl_Liczba, 0)
+                ))
+                FROM tw_Komplet k
+                WHERE k.kpl_IdKomplet = {product_alias}.tw_Id
+            ), 0)
+        ELSE
+            ISNULL((
+                SELECT SUM(s.st_Stan - s.st_StanRez)
+                FROM tw_Stan s
+                WHERE s.st_TowId = {product_alias}.tw_Id AND s.st_MagId = {int(mag_id)}
+            ), 0)
+        END
+    """
+
 class ProductRepository(BaseRepository):
     """Repozytorium do zarządzania danymi o towarach."""
     _cache: Dict[str, int] = {}
@@ -136,29 +169,38 @@ class ProductRepository(BaseRepository):
             if ado_recordset and ado_recordset.State != 0:
                 ado_recordset.Close()
 
-    def search(self, query: Optional[str] = None) -> List[Dict[str, Any]]:
+    def search(self, query: Optional[str] = None, mag_id: int = 1) -> List[Dict[str, Any]]:
         """
         Wyszukuje produkty w Subiekcie po symbolu lub nazwie.
         Jeśli query jest puste, zwraca pierwsze 100 produktów.
+
+        Każda pozycja niesie też stan dostępny, żeby lista wyboru towaru w aplikacji
+        nie musiała dopytywać o stany osobnym żądaniem.
         """
         logger.info(f"Wyszukiwanie produktów dla zapytania: '{query}'")
         ado_recordset = None
         try:
             safe_query = f"%{query.replace("'", "''")}%" if query else "%"
             sql_query = f"""
-                SELECT TOP 100 tw_Id, tw_Symbol, tw_Nazwa
-                FROM tw__Towar
-                WHERE tw_Symbol LIKE '{safe_query}' OR tw_Nazwa LIKE '{safe_query}'
-                ORDER BY tw_Symbol
+                SELECT TOP 100
+                    t.tw_Id,
+                    t.tw_Symbol,
+                    t.tw_Nazwa,
+                    {available_stock_sql("t", mag_id)} AS stock
+                FROM tw__Towar t
+                WHERE t.tw_Symbol LIKE '{safe_query}' OR t.tw_Nazwa LIKE '{safe_query}'
+                ORDER BY t.tw_Symbol
             """
             ado_recordset, _ = self.ado_connection.Execute(sql_query)
             
             results = []
             while not ado_recordset.EOF:
+                stock_val = ado_recordset.Fields("stock").Value
                 results.append({
                     "id": ado_recordset.Fields("tw_Id").Value,
                     "symbol": ado_recordset.Fields("tw_Symbol").Value,
                     "name": ado_recordset.Fields("tw_Nazwa").Value,
+                    "stock": float(stock_val) if stock_val is not None else 0.0,
                 })
                 ado_recordset.MoveNext()
             
@@ -283,6 +325,66 @@ class ProductRepository(BaseRepository):
             logger.error(f"Błąd SQL podczas pobierania stanów magazynowych bulk: {e}", exc_info=True)
             # Zwracamy puste stany dla wszystkich symboli, aby nie blokować wywołującego
             return {s: 0.0 for s in symbols}
+        finally:
+            if ado_recordset and ado_recordset.State != 0:
+                ado_recordset.Close()
+
+    def get_bulk_lookup(self, symbols: List[str], mag_id: int = 1) -> List[Dict[str, Any]]:
+        """
+        Rozwiązuje listę symboli w jednym zapytaniu: id, symbol, nazwa i stan dostępny.
+
+        W przeciwieństwie do `get_bulk_stock` zwraca **wyłącznie** te symbole, które
+        faktycznie są w kartotece — dzięki temu wołający odróżnia "nie ma takiego towaru"
+        od "stan zero". Zastępuje pętlę osobnych wyszukiwań `search()` po jednym symbolu,
+        które szły przez jednowątkowy worker Sfery i wykonywały się szeregowo.
+
+        Args:
+            symbols: Lista symboli do rozwiązania.
+            mag_id:  ID magazynu w Subiekcie GT (domyślnie 1 = magazyn główny).
+
+        Returns:
+            Lista słowników {'id', 'symbol', 'name', 'stock'} dla znalezionych symboli.
+        """
+        if not symbols:
+            return []
+
+        # Sanityzacja jak w `get_bulk_stock` — symbole trafiają do SQL jako literały.
+        sanitized = [s.replace("'", "") for s in symbols]
+        symbols_sql = ", ".join(f"'{s}'" for s in sanitized)
+
+        sql_query = f"""
+            SELECT
+                t.tw_Id,
+                t.tw_Symbol,
+                t.tw_Nazwa,
+                {available_stock_sql("t", mag_id)} AS stock
+            FROM tw__Towar t
+            WHERE t.tw_Symbol IN ({symbols_sql})
+        """
+
+        logger.debug(f"get_bulk_lookup: zapytanie o {len(symbols)} symboli w magazynie ID={mag_id}.")
+
+        ado_recordset = None
+        try:
+            ado_recordset, _ = self.ado_connection.Execute(sql_query)
+
+            results: List[Dict[str, Any]] = []
+            while not ado_recordset.EOF:
+                stock_val = ado_recordset.Fields("stock").Value
+                results.append({
+                    "id": ado_recordset.Fields("tw_Id").Value,
+                    "symbol": ado_recordset.Fields("tw_Symbol").Value,
+                    "name": ado_recordset.Fields("tw_Nazwa").Value,
+                    "stock": float(stock_val) if stock_val is not None else 0.0,
+                })
+                ado_recordset.MoveNext()
+
+            logger.debug(f"get_bulk_lookup: znaleziono {len(results)} z {len(symbols)} symboli.")
+            return results
+        except Exception as e:
+            logger.error(f"Błąd SQL podczas masowego rozwiązywania symboli: {e}", exc_info=True)
+            # Pusty wynik znaczy "nie wiem" — wołający ma fallback na wyszukiwanie per symbol.
+            return []
         finally:
             if ado_recordset and ado_recordset.State != 0:
                 ado_recordset.Close()
