@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from .base_repository import BaseRepository
+from .stock_sql import available_stock_sql
 
 logger = logging.getLogger(__name__)
 
@@ -14,38 +15,6 @@ def normalize_symbol(s: str) -> str:
     if not s: return ""
     return re.sub(r'[^A-Z0-9]', '', s.upper())
 
-
-def available_stock_sql(product_alias: str, mag_id: int = 1) -> str:
-    """
-    Zwraca wyrażenie SQL liczące stan dostępny dla wiersza kartoteki `product_alias`.
-
-    Towar zwykły: stan minus rezerwacje z `tw_Stan`. Komplet (`tw_Rodzaj = 8`): ile
-    kompletów da się złożyć ze stanów składników — ta sama reguła, co w `get_bulk_stock`,
-    tylko wyrażona korelowanym podzapytaniem zamiast CTE, żeby dało się ją wkleić
-    do dowolnego SELECT-a. `NULLIF` chroni przed dzieleniem przez zero, gdy komplet ma
-    składnik z ilością 0.
-    """
-    return f"""
-        CASE WHEN {product_alias}.tw_Rodzaj = 8 THEN
-            ISNULL((
-                SELECT MIN(FLOOR(
-                    ISNULL((
-                        SELECT SUM(s.st_Stan - s.st_StanRez)
-                        FROM tw_Stan s
-                        WHERE s.st_TowId = k.kpl_IdSkladnik AND s.st_MagId = {int(mag_id)}
-                    ), 0) / NULLIF(k.kpl_Liczba, 0)
-                ))
-                FROM tw_Komplet k
-                WHERE k.kpl_IdKomplet = {product_alias}.tw_Id
-            ), 0)
-        ELSE
-            ISNULL((
-                SELECT SUM(s.st_Stan - s.st_StanRez)
-                FROM tw_Stan s
-                WHERE s.st_TowId = {product_alias}.tw_Id AND s.st_MagId = {int(mag_id)}
-            ), 0)
-        END
-    """
 
 class ProductRepository(BaseRepository):
     """Repozytorium do zarządzania danymi o towarach."""
