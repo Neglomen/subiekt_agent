@@ -9,7 +9,7 @@
 AppId={{7C1F0B34-2E58-4A7D-9F3C-1B6A5D40E2C9}
 AppName=SuppSales Subiekt GT Agent
 ; UWAGA: musi być zgodne z APP_VERSION w app/services/updater.py
-AppVersion=0.11.0
+AppVersion=0.13.0
 DefaultDirName={userappdata}\SuppSalesAgent
 DefaultGroupName=SuppSales Agent
 OutputDir=Output
@@ -52,8 +52,15 @@ Source: "..\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 ; {autodesktop}, nie {commondesktop}: ten drugi wskazuje na C:\Users\Public\Desktop,
 ; gdzie zapis wymaga uprawnień administratora. Przy PrivilegesRequired=lowest instalator
 ; ich nie ma, więc tworzenie skrótu kończyło się błędem dostępu.
-Name: "{group}\SuppSales Agent"; Filename: "{app}\SuppSalesAgentAppV12.exe"; IconFilename: "{app}\app\gui\assets\icon.ico"
-Name: "{autodesktop}\SuppSales Agent"; Filename: "{app}\SuppSalesAgentAppV12.exe"; IconFilename: "{app}\app\gui\assets\icon.ico"
+;
+; Ikonę bierzemy z samego .exe (PyInstaller wkompilowuje ją przez `icon=` w .spec),
+; a NIE ze ścieżki do rozpakowanego zasobu. Wcześniej stało tu
+; {app}\app\gui\assets\icon.ico — działało do PyInstallera 5, bo w trybie onedir zasoby
+; lądowały bezpośrednio w {app}. Od PyInstallera 6 wszystko poza .exe idzie do `_internal`
+; (patrz [InstallDelete] wyżej), więc ta ścieżka przestała istnieć, a Windows rysował na
+; skrócie domyślną białą kartkę. Wskazanie na .exe jest odporne na kolejne zmiany układu paczki.
+Name: "{group}\SuppSales Agent"; Filename: "{app}\SuppSalesAgentAppV12.exe"
+Name: "{autodesktop}\SuppSales Agent"; Filename: "{app}\SuppSalesAgentAppV12.exe"
 
 [Run]
 ; Opcja uruchomienia aplikacji zaraz po zakończeniu instalacji

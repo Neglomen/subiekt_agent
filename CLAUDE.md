@@ -24,7 +24,7 @@ Działa jako aplikacja w **zasobniku systemowym Windows** (tray icon) z natywnym
 | Auto-update | własny `UpdateManager` + GitHub Releases (`Neglomen/subiekt_agent`) | sprawdzanie/pobieranie nowych wersji |
 | Zarządzanie zależnościami | Poetry (`pyproject.toml`, `poetry.lock`) | — |
 
-**Wersja aplikacji:** 0.11.0 — jedyne źródło prawdy to `app/services/updater.py::APP_VERSION` (importują je `app/main.py` i `app/gui_api.py`). Drugie, niezależne miejsce to `AppVersion` w `installer/setup.iss` — Inno Setup nie zaimportuje stałej z Pythona, więc przy wydaniu trzeba podbić oba.
+**Wersja aplikacji:** 0.13.0 — jedyne źródło prawdy to `app/services/updater.py::APP_VERSION` (importują je `app/main.py` i `app/gui_api.py`). Drugie, niezależne miejsce to `AppVersion` w `installer/setup.iss` — Inno Setup nie zaimportuje stałej z Pythona, więc przy wydaniu trzeba podbić oba.
 **GitHub Releases:** `Neglomen/subiekt_agent`
 
 ---
@@ -123,6 +123,13 @@ to trzy niezależne przyczyny — wszystkie naprawione, nie cofaj tych zmian:
    w `_internal`; bez `[InstallDelete]` moduł usunięty między wersjami zostawał obok
    nowych i paczka robiła się niespójna. `config.json` i `.env` leżą poza `_internal`,
    więc konfiguracja klienta to przeżywa.
+4. **Skrót miał białą kartkę zamiast ikony.** `[Icons]` wskazywało `IconFilename` na
+   `{app}\app\gui\assets\icon.ico` — ścieżkę z czasów PyInstallera 5, gdy zasoby
+   w trybie onedir lądowały bezpośrednio w `{app}`. Po przejściu na PyInstallera 6 plik
+   siedzi w `{app}\_internal\...`, więc Windows nie miał czego narysować i pokazywał
+   domyślną ikonę dokumentu. Skróty wskazują teraz **na sam `.exe`**, który ma ikonę
+   wkompilowaną (`icon=` w `subiekt_agent.spec`) — to nie rozjedzie się przy kolejnej
+   zmianie układu paczki. Nie wracaj do wskazywania ścieżki zasobu.
 
 Dodatkowo `AppId` (trwała tożsamość — **nie zmieniać**) oraz `{autodesktop}` zamiast
 `{commondesktop}`: ten drugi wskazuje `C:\Users\Public\Desktop`, gdzie zapis wymaga
@@ -180,9 +187,11 @@ Wszystkie poza `/status` wymagają nagłówka `X-API-Key` (`Depends(get_api_key)
 | `POST /sales-invoices/create` | Tworzy FS (fakturę sprzedaży) |
 | `POST /sales-invoices/correct` | Tworzy KFS (korektę FS) — patrz sekcja "Korekty faktur sprzedaży (KFS)" |
 | `GET /sales-invoices/pdf`, `/sales-corrections/pdf` | Eksport dokumentu do PDF (plik tymczasowy, sprzątany po wysłaniu) |
+| `GET /correction-reasons` | Słownik przyczyn korekty (`sl_PrzyczynaKorekty`) — od 0.12.0 |
 | `POST /invoices/check` | Sprawdza czy FZ/KFZ już istnieje (idempotencja) |
 | `POST /invoices/create` | Tworzy FZ lub KFZ |
-| `GET /products` | Wyszukiwanie towarów po symbolu/nazwie |
+| `GET /products` | Wyszukiwanie towarów po symbolu/nazwie (od 0.13.0 z polem `stock`) |
+| `POST /products/lookup/bulk` | Masowe rozwiązanie symboli na pozycje kartoteki ze stanem — od 0.13.0 |
 | `POST /products/stock/bulk` | Masowe stany magazynowe (jedno zapytanie SQL z CTE, liczy też komplety) |
 | `POST /products/components/bulk` | Masowe pobranie składników kompletów |
 | `GET /payment-forms` | Formy płatności ze słownika Subiekta (`sl_FormaPlatnosci`): `id`, `name`, `type` (= `fp_Typ`) |
@@ -274,6 +283,38 @@ gwarantowanej kolejności; nie opieraj na niej logiki.
 | `dok__Dokument.dok_Typ` | 1 = FZ, 2 = FS, 6 = KFS |
 | Atrybuty nieistniejące, mimo że były w kodzie | `SuDokument.Przyczyna`, `SuPozycja.StawkaVatProcent`, `SuPozycja.StawkaVat` — nie przywracaj |
 
+### Przyczyna korekty — słownik zamiast zgadywania (od 0.12.0)
+
+`GET /correction-reasons` zwraca `sl_PrzyczynaKorekty` (`{id, name}`), a
+`SalesInvoiceCorrectRequest.correction_reason_id` ma **pierwszeństwo** przed dopasowaniem
+tekstu w `_resolve_correction_reason_id`. Platforma pokazuje tę listę w modalu korekty,
+więc przyczyna trafia na pozycję dokumentu zamiast lądować wyłącznie w uwagach.
+
+Dopasowanie po tekście **zostaje** — obsługuje żądania bez identyfikatora (starsza
+platforma, przyczyna wpisana ręcznie, Fakturownia). Backend SuppSales traktuje brak tej
+trasy jako pustą listę (`ErpFeatureUnavailableError` → `[]`), więc agenci sprzed 0.12.0
+działają dalej — formularz zostawia wtedy samo pole tekstowe.
+
+### Masowe rozwiązywanie symboli (od 0.13.0)
+
+`POST /products/lookup/bulk` zwraca `{id, symbol, name, stock}` dla podanej listy symboli —
+jednym zapytaniem SQL. Powstało, bo platforma rozwiązywała każdy symbol osobnym
+`GET /products?q=SYMBOL`, a te ustawiały się w kolejce do jednowątkowego workera Sfery
+(`sfera_worker.submit_task`) i robiły `LIKE '%X%'` po całej kartotece. Kilkanaście mapowań
+na ekranie = kilkanaście skanów pod rząd.
+
+Dwie rzeczy odróżniają tę trasę od `POST /products/stock/bulk`:
+
+- **symbol nieznaleziony nie wraca w odpowiedzi** (tamta zwraca go ze stanem `0.0`, więc nie
+  da się odróżnić braku towaru od stanu zero),
+- razem ze stanem wraca nazwa, po którą i tak trzeba było jechać drugi raz.
+
+Stan liczy wspólne `available_stock_sql()` — ta sama reguła dla kompletów, co w
+`get_bulk_stock`, tylko jako korelowane podzapytanie zamiast CTE, więc da się je wkleić
+też do `search()`. Backend SuppSales traktuje brak tej trasy jak resztę nowych funkcji:
+`ErpFeatureUnavailableError` → powrót do wyszukiwania po jednym symbolu, więc agenci
+sprzed 0.13.0 działają dalej (wolniej i bez stanów).
+
 ### Decyzje właściciela produktu
 
 - **Korekty nie fiskalizują się w ogóle** (2026-08-31). Agent jawnie ustawia
@@ -298,9 +339,6 @@ gwarantowanej kolejności; nie opieraj na niej logiki.
   kwotę o odwrotnym znaku, niż powinna, wraca tu `abs()`. Do niezależnego sprawdzenia:
   `SuDokument.PodajRozrachunek()` zwraca rozrachunek KFS-a, a jego `WartoscPoczatkowaWaluta`
   pokaże znak.
-- **Przyczyna korekty to wolny tekst z formularza**, więc trafia na dokument tylko wtedy, gdy
-  przypadkiem pokrywa się z pozycją słownika `sl_PrzyczynaKorekty`. Docelowo: `GET
-  /correction-reasons` w agencie + lista wyboru w modalu zamiast wpisywania z palca.
 - `UjecieKorektyTyp = 2` jest zaszyte w kodzie. Jeśli księgowość zażyczy sobie ujęcia w dacie
   faktury pierwotnej — zmiana na 1.
 
