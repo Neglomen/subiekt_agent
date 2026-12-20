@@ -385,7 +385,9 @@ class DocumentService:
 
         nowa_fs = None
         try:
-            kontrahent_id = self._handle_customer(invoice_data.customer)
+            kontrahent_id = self._handle_customer(
+                invoice_data.customer, update_existing=invoice_data.update_customer
+            )
             product_details_map = self._map_line_item_products(invoice_data.line_items)
 
             nowa_fs = self._sfera.o_subiekt.SuDokumentyManager.DodajFS()
@@ -569,7 +571,9 @@ class DocumentService:
             logger.info(f"SUKCES! Pomyślnie utworzono FS (ze skutkiem magazynowym): {utworzony_numer}")
 
             # --- DODANIE FISKALIZACJI PO ZAPISIE ---
-            if self._config.mappings.fiscalization_enabled and not invoice_data.customer.nip:
+            if invoice_data.skip_fiscalization:
+                logger.info(" -> Fiskalizacja pominięta na żądanie (faktura po korekcie tej samej sprzedaży).")
+            elif self._config.mappings.fiscalization_enabled and not invoice_data.customer.nip:
                 fiscal_id = self._config.mappings.fiscal_printer_id
                 if fiscal_id is not None:
                     dok_do_druku = None
@@ -1350,8 +1354,44 @@ class DocumentService:
 
     # --- PRYWATNE METODY POMOCNICZE DLA FS ---
 
-    def _handle_customer(self, customer_data) -> int:
-        """Wyszukuje lub tworzy kontrahenta i zwraca jego ID."""
+    @staticmethod
+    def _fill_customer_card(kontrahent, customer_data) -> None:
+        """Wpisuje nazwę, NIP i adres na kartę kontrahenta (nowego albo poprawianego)."""
+        # Subiekt GT ma limit 50 znaków dla pola Nazwa i 200 dla NazwaPelna
+        nazwa = customer_data.name
+        if len(nazwa) > 50:
+            logger.warning(f"Nazwa kontrahenta '{nazwa}' przekracza 50 znaków (ma {len(nazwa)}). Zostanie przycięta do 50 znaków.")
+            nazwa = nazwa[:50]
+        kontrahent.Nazwa = nazwa
+        kontrahent.NazwaPelna = customer_data.name[:200]
+        kontrahent.NIP = customer_data.nip or ""
+        street = customer_data.street or ""
+        street_parts = street.rsplit(' ', 1)
+        if len(street_parts) > 1:
+            ulica = street_parts[0]
+            nr_domu = street_parts[1]
+            # Heurystyka: jeśli numer domu jest zbyt długi (> 10 znaków) lub nie zawiera żadnej cyfry,
+            # to prawdopodobnie cała wartość jest nazwą ulicy (np. "ul Jesionowa27" lub "ul. Zielona").
+            if len(nr_domu) > 10 or not any(char.isdigit() for char in nr_domu):
+                ulica = street
+                nr_domu = ""
+        else:
+            ulica = street
+            nr_domu = ""
+
+        kontrahent.Ulica = ulica[:60]
+        kontrahent.NrDomu = nr_domu[:10]
+        kontrahent.KodPocztowy = (customer_data.postal_code or "")[:8]
+        kontrahent.Miejscowosc = (customer_data.city or "")[:40]
+
+    def _handle_customer(self, customer_data, update_existing: bool = False) -> int:
+        """
+        Wyszukuje lub tworzy kontrahenta i zwraca jego ID.
+
+        `update_existing` poprawia znalezioną kartę danymi z żądania. Domyślnie tego nie
+        robimy, bo kartoteka bywa porządniejsza niż to, co wpisał kupujący — ale faktura
+        wystawiana po korekcie danych nabywcy powtórzyłaby bez tego te same błędne dane.
+        """
         
         def _normalize_for_symbol(name: str) -> str:
             """Tworzy bezpieczny, skrócony fragment symbolu z podanej nazwy."""
@@ -1381,11 +1421,19 @@ class DocumentService:
         if customer_data.nip:
             try:
                 kontrahent = self._sfera.o_subiekt.Kontrahenci.Wczytaj(customer_data.nip)
-                if kontrahent:
-                    logger.info(f"Znaleziono istniejącego kontrahenta '{kontrahent.Symbol}' (ID: {kontrahent.Identyfikator}).")
-                    return kontrahent.Identyfikator
             except pywintypes.com_error:
+                kontrahent = None
                 logger.debug(f"Nie znaleziono kontrahenta o NIP: {customer_data.nip}. Zostanie utworzony nowy.")
+            if kontrahent:
+                kontrahent_id = kontrahent.Identyfikator
+                logger.info(f"Znaleziono istniejącego kontrahenta '{kontrahent.Symbol}' (ID: {kontrahent_id}).")
+                if update_existing:
+                    # Błąd zapisu karty ma przerwać wystawianie: lepiej brak faktury
+                    # niż druga z tymi samymi złymi danymi.
+                    self._fill_customer_card(kontrahent, customer_data)
+                    kontrahent.Zapisz()
+                    logger.info(f"Zaktualizowano dane kontrahenta (ID: {kontrahent_id}).")
+                return kontrahent_id
         
         logger.info("Kontrahent nie istnieje. Tworzenie nowego.")
         nowy_kh = self._sfera.o_subiekt.Kontrahenci.Dodaj()
@@ -1407,32 +1455,7 @@ class DocumentService:
         # Finalne zabezpieczenie przed przekroczeniem limitu 20 znaków Subiekta
         nowy_kh.Symbol = symbol[:20]
 
-        # Subiekt GT ma limit 50 znaków dla pola Nazwa i 200 dla NazwaPelna
-        nazwa = customer_data.name
-        if len(nazwa) > 50:
-            logger.warning(f"Nazwa kontrahenta '{nazwa}' przekracza 50 znaków (ma {len(nazwa)}). Zostanie przycięta do 50 znaków.")
-            nazwa = nazwa[:50]
-        nowy_kh.Nazwa = nazwa
-        nowy_kh.NazwaPelna = customer_data.name[:200]
-        nowy_kh.NIP = customer_data.nip or ""
-        street = customer_data.street or ""
-        street_parts = street.rsplit(' ', 1)
-        if len(street_parts) > 1:
-            ulica = street_parts[0]
-            nr_domu = street_parts[1]
-            # Heurystyka: jeśli numer domu jest zbyt długi (> 10 znaków) lub nie zawiera żadnej cyfry,
-            # to prawdopodobnie cała wartość jest nazwą ulicy (np. "ul Jesionowa27" lub "ul. Zielona").
-            if len(nr_domu) > 10 or not any(char.isdigit() for char in nr_domu):
-                ulica = street
-                nr_domu = ""
-        else:
-            ulica = street
-            nr_domu = ""
-
-        nowy_kh.Ulica = ulica[:60]
-        nowy_kh.NrDomu = nr_domu[:10]
-        nowy_kh.KodPocztowy = (customer_data.postal_code or "")[:8]
-        nowy_kh.Miejscowosc = (customer_data.city or "")[:40]
+        self._fill_customer_card(nowy_kh, customer_data)
         nowy_kh.Zapisz()
         kontrahent_id = nowy_kh.Identyfikator
         logger.info(f"Utworzono nowego kontrahenta. Symbol: {nowy_kh.Symbol}, ID: {kontrahent_id}")

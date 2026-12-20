@@ -87,6 +87,14 @@ class SalesInvoiceCreateRequest(BaseModel):
     remarks: Optional[str] = Field(None, description="Uwagi/komentarze.")
     uwagi: Optional[str] = Field(None, description="Uwagi do dokumentu w języku polskim.")
     
+    update_customer: bool = Field(
+        False,
+        description="Popraw kartę kontrahenta znalezioną po NIP danymi z żądania (faktura po korekcie danych nabywcy).",
+    )
+    skip_fiscalization: bool = Field(
+        False, description="Nie drukuj paragonu fiskalnego — ta sprzedaż była już zafiskalizowana."
+    )
+
     line_items: List[SalesInvoiceLineItem] = Field(..., min_length=1, description="Lista pozycji na fakturze.")
 
 class SalesInvoiceCreateResponse(BaseModel):
