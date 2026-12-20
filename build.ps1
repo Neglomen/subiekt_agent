@@ -13,6 +13,21 @@ $innoPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $innoPath)) {
     $innoPath = "C:\Program Files\Inno Setup 6\ISCC.exe"
 }
+if (-not (Test-Path $innoPath)) {
+    # Instalacja poza Program Files (np. na innym dysku) — katalog z wpisu deinstalatora.
+    $innoKeys = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+    )
+    foreach ($key in $innoKeys) {
+        $location = (Get-ItemProperty $key -ErrorAction SilentlyContinue).InstallLocation
+        if ($location -and (Test-Path (Join-Path $location "ISCC.exe"))) {
+            $innoPath = Join-Path $location "ISCC.exe"
+            break
+        }
+    }
+}
 
 # 2. Uruchomienie kompilacji PyInstaller
 Write-Host "[1/2] Kompilacja kodu do wersji wykonywalnej (PyInstaller)..." -ForegroundColor Yellow
@@ -28,10 +43,15 @@ if ($LASTEXITCODE -ne 0) {
 #    zwykłym archiwizerem, więc wszystko w nim jest do odczytania przez każdego.
 #    Agent bez .env startuje na wartościach domyślnych (SferaSettings w app/config.py)
 #    i konfiguruje się przez panel GUI, który zapisuje .env na miejscu.
-#  * config.json instaluje Inno Setup z flagą onlyifdoesntexist, żeby aktualizacja
-#    nie nadpisała mapowań towarów na komputerze klienta kopią z maszyny budującej.
+#  * config.json to mapowania z maszyny budującej (towary, płatności, drukarka fiskalna).
+#    Spec go nie pakuje, a to sprzątanie łapie go, gdyby kiedyś wrócił do `datas`.
 Write-Host "[+] Usuwanie plików konfiguracyjnych z paczki (nie mogą trafić do publicznego instalatora)..." -ForegroundColor Yellow
-foreach ($leftover in @("dist\SuppSalesAgentAppV12\.env", "dist\SuppSalesAgentAppV12\config.json")) {
+# Od PyInstallera 6 dane z `datas` lądują w `_internal`, więc sprawdzamy obie ścieżki.
+$leftovers = @(
+    "dist\SuppSalesAgentAppV12\.env", "dist\SuppSalesAgentAppV12\config.json",
+    "dist\SuppSalesAgentAppV12\_internal\.env", "dist\SuppSalesAgentAppV12\_internal\config.json"
+)
+foreach ($leftover in $leftovers) {
     if (Test-Path $leftover) {
         Remove-Item -Path $leftover -Force
         Write-Host "    - usunieto $leftover" -ForegroundColor DarkGray

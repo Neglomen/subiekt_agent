@@ -15,6 +15,7 @@ pystray = "^0.19.5"
 Pillow = "^10.2.0"
 pyinstaller = "^6.5.0"
 pywebview = "^6.2.1"
+pywin32 = ">=306"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.2.0"

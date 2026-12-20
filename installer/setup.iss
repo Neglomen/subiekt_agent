@@ -40,10 +40,10 @@ Type: filesandordirs; Name: "{app}\_internal"
 ; Kopiujemy wszystkie pliki skompilowane przez PyInstaller z katalogu dist
 Source: "..\dist\SuppSalesAgentAppV12\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 
-; Dodatkowo jeśli deweloper ma pliki konfiguracyjne w głównym folderze,
-; kopiujemy je do folderu instalacyjnego tylko jeśli tam nie istnieją,
-; żeby nie nadpisywać dotychczasowej konfiguracji klienta podczas aktualizacji!
-Source: "..\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
+; config.json NIE jest pakowany — to mapowania z maszyny budującej (towary, płatności,
+; drukarka fiskalna), a release jest publiczny. Agent bez pliku startuje na
+; MappingSettings() i zapisuje go sam przy pierwszym zapisie mapowań w panelu.
+; Aktualizacja nie rusza config.json klienta: [InstallDelete] czyści tylko `_internal`.
 ; .env NIE jest pakowany — zawiera sekrety, a release jest publiczny.
 ; Agent tworzy go sam przy pierwszym zapisie ustawień w panelu GUI.
 

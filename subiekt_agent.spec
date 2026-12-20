@@ -33,7 +33,6 @@ a = Analysis(
         ('app/gui/assets/icon.png', 'app/gui/assets'),
         ('app/gui/assets/icon.ico', 'app/gui/assets'),
         ('app/static', 'app/static'),
-        ('config.json', '.'),
     ],
     hiddenimports=[
         'win32timezone',
